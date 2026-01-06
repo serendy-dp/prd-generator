@@ -1,0 +1,139 @@
+name: Update PRD
+
+on:
+  push:
+    paths:
+      - 'projects/*/updates/**'
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect project and update
+        id: detect
+        run: |
+          # 変更されたファイルを検出
+          CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git diff --name-only HEAD)
+          
+          # プロジェクト名を抽出
+          PROJECT=$(echo "$CHANGED_FILES" | grep 'projects/.*/updates/' | head -1 | cut -d'/' -f2)
+          
+          if [ -z "$PROJECT" ]; then
+            echo "No update detected"
+            exit 0
+          fi
+          
+          echo "project=$PROJECT" >> $GITHUB_OUTPUT
+          echo "Detected project: $PROJECT"
+          
+          # 修正依頼ファイル（.md）を検出
+          UPDATE_FILE=$(echo "$CHANGED_FILES" | grep "projects/$PROJECT/updates/.*\.md" | head -1)
+          echo "update_file=$UPDATE_FILE" >> $GITHUB_OUTPUT
+          echo "Update file: $UPDATE_FILE"
+          
+          # PRDが存在するか確認
+          if [ ! -f "projects/$PROJECT/prd.md" ]; then
+            echo "PRD not found for project: $PROJECT"
+            echo "has_prd=false" >> $GITHUB_OUTPUT
+          else
+            echo "has_prd=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Setup PDF tools
+        if: steps.detect.outputs.has_prd == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+
+      - name: Convert new PDFs to text
+        if: steps.detect.outputs.has_prd == 'true'
+        run: |
+          PROJECT="${{ steps.detect.outputs.project }}"
+          
+          # updates/ 内の新しいPDFをテキスト変換
+          if [ -d "projects/$PROJECT/updates" ]; then
+            for pdf in projects/$PROJECT/updates/*.pdf projects/$PROJECT/updates/*.PDF; do
+              if [ -f "$pdf" ]; then
+                txt_file="${pdf%.*}.txt"
+                if [ ! -f "$txt_file" ]; then
+                  echo "Converting: $pdf"
+                  pdftotext "$pdf" "$txt_file" 2>/dev/null || true
+                fi
+              fi
+            done
+          fi
+
+      - name: Update PRD
+        if: steps.detect.outputs.has_prd == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            ## PRD修正タスク
+            
+            ### プロジェクト名
+            ${{ steps.detect.outputs.project }}
+            
+            ### 修正依頼ファイル
+            ${{ steps.detect.outputs.update_file }}
+            
+            ### 参照するファイル
+            1. projects/${{ steps.detect.outputs.project }}/prd.md （現在のPRD）
+            2. projects/${{ steps.detect.outputs.project }}/updates/ （修正依頼と追加資料）
+            3. shared/ （共通ガイドライン、あれば）
+            
+            ### ⚠️ 重要な制約
+            - 他のプロジェクトのディレクトリは絶対に参照しないでください
+            - 既存PRDの構造を維持してください
+            
+            ### 作業手順
+            1. 現在のPRD（prd.md）を読み込む
+            2. 修正依頼ファイル（${{ steps.detect.outputs.update_file }}）を読み込む
+            3. updates/ 内の追加資料（.txt, .pdf）があれば読み込む
+            4. 修正依頼の内容をPRDに反映
+            5. 「変更履歴」セクションに今回の修正を追記:
+               - 日付: 今日の日付（YYYY-MM-DD形式）
+               - 変更内容: 修正の要約
+               - 理由: 修正依頼より
+            6. prd.md を上書き保存
+            7. 以下のGitコマンドを実行:
+               git add projects/${{ steps.detect.outputs.project }}/
+               git commit -m "[UPDATE] ${{ steps.detect.outputs.project }}: PRD更新"
+               git push
+
+          claude_args: >-
+            --allowed-tools "View,Edit,GlobTool,GrepTool,Bash(git:*),Bash(ls:*),Bash(cat:*),Bash(date:*)"
+
+      # PRDがない場合の処理
+      - name: Create PRD first
+        if: steps.detect.outputs.has_prd == 'false'
+        run: |
+          echo "::warning::PRD not found. Please create request.md first to generate the initial PRD."
+
+      # オプション: LINE通知
+      - name: Notify LINE (optional)
+        if: steps.detect.outputs.has_prd == 'true' && success() && env.LINE_NOTIFY_TOKEN != ''
+        env:
+          LINE_NOTIFY_TOKEN: ${{ secrets.LINE_NOTIFY_TOKEN }}
+        run: |
+          curl -X POST https://notify-api.line.me/api/notify \
+            -H "Authorization: Bearer $LINE_NOTIFY_TOKEN" \
+            -F "message=🔄 PRD更新完了: ${{ steps.detect.outputs.project }}"
+
+      # オプション: Slack通知
+      - name: Notify Slack (optional)
+        if: steps.detect.outputs.has_prd == 'true' && success() && env.SLACK_WEBHOOK_URL != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -X POST "$SLACK_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"text\": \"🔄 PRD更新完了: ${{ steps.detect.outputs.project }}\"}"

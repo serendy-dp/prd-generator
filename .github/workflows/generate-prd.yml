@@ -1,0 +1,121 @@
+name: Generate New PRD
+
+on:
+  push:
+    paths:
+      - 'projects/*/request.md'
+      - 'projects/*/references/**'
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect project
+        id: detect
+        run: |
+          # 変更されたプロジェクトを検出
+          CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || git diff --name-only HEAD)
+          PROJECT=$(echo "$CHANGED_FILES" | grep 'projects/' | head -1 | cut -d'/' -f2)
+          
+          if [ -z "$PROJECT" ]; then
+            echo "No project detected"
+            exit 0
+          fi
+          
+          echo "project=$PROJECT" >> $GITHUB_OUTPUT
+          echo "Detected project: $PROJECT"
+          
+          # 新規プロジェクトかどうか判定
+          if [ ! -f "projects/$PROJECT/prd.md" ]; then
+            echo "is_new=true" >> $GITHUB_OUTPUT
+            echo "New project detected"
+          else
+            echo "is_new=false" >> $GITHUB_OUTPUT
+            echo "Existing project - skipping (use updates/ for modifications)"
+          fi
+
+      - name: Setup PDF tools
+        if: steps.detect.outputs.is_new == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+
+      - name: Convert PDFs to text
+        if: steps.detect.outputs.is_new == 'true'
+        run: |
+          PROJECT="${{ steps.detect.outputs.project }}"
+          
+          # references/ 内のPDFをテキスト変換
+          if [ -d "projects/$PROJECT/references" ]; then
+            for pdf in projects/$PROJECT/references/*.pdf projects/$PROJECT/references/*.PDF; do
+              if [ -f "$pdf" ]; then
+                echo "Converting: $pdf"
+                pdftotext "$pdf" "${pdf%.*}.txt" 2>/dev/null || true
+              fi
+            done
+          fi
+
+      - name: Generate PRD
+        if: steps.detect.outputs.is_new == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            ## 新規PRD生成タスク
+            
+            ### プロジェクト名
+            ${{ steps.detect.outputs.project }}
+            
+            ### 参照するファイル
+            1. shared/ ディレクトリ（共通ガイドライン、あれば）
+            2. projects/${{ steps.detect.outputs.project }}/references/ （参考資料）
+            3. projects/${{ steps.detect.outputs.project }}/request.md （要望）
+            
+            ### ⚠️ 重要な制約
+            - 他のプロジェクトのディレクトリ（projects/xxx/）は絶対に参照しないでください
+            - このプロジェクト専用のファイルのみ使用してください
+            
+            ### 出力
+            projects/${{ steps.detect.outputs.project }}/prd.md
+            
+            ### 作業手順
+            1. shared/ があれば読み込む（共通ルールとして適用）
+            2. references/ 内のすべてのファイル（.txt, .md, .pdf）を読み込む
+            3. request.md を読み込む
+            4. CLAUDE.md の形式に従ってPRDを生成
+            5. prd.md として保存
+            6. 以下のGitコマンドを実行:
+               git add projects/${{ steps.detect.outputs.project }}/
+               git commit -m "[PRD] ${{ steps.detect.outputs.project }}: 新規PRD生成"
+               git push
+
+          claude_args: >-
+            --allowed-tools "View,Edit,GlobTool,GrepTool,Bash(git:*),Bash(ls:*),Bash(cat:*),Bash(date:*)"
+
+      # オプション: LINE通知
+      - name: Notify LINE (optional)
+        if: steps.detect.outputs.is_new == 'true' && success() && env.LINE_NOTIFY_TOKEN != ''
+        env:
+          LINE_NOTIFY_TOKEN: ${{ secrets.LINE_NOTIFY_TOKEN }}
+        run: |
+          curl -X POST https://notify-api.line.me/api/notify \
+            -H "Authorization: Bearer $LINE_NOTIFY_TOKEN" \
+            -F "message=✅ PRD生成完了: ${{ steps.detect.outputs.project }}"
+
+      # オプション: Slack通知
+      - name: Notify Slack (optional)
+        if: steps.detect.outputs.is_new == 'true' && success() && env.SLACK_WEBHOOK_URL != ''
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -X POST "$SLACK_WEBHOOK_URL" \
+            -H "Content-Type: application/json" \
+            -d "{\"text\": \"✅ PRD生成完了: ${{ steps.detect.outputs.project }}\"}"

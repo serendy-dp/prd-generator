@@ -1,0 +1,53 @@
+name: PRDリクエスト
+description: 新しいPRDの作成を依頼する
+title: "[PRD] "
+labels: ["prd-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## 新規PRDリクエスト
+        以下の項目を記入してください。
+
+  - type: input
+    id: project-name
+    attributes:
+      label: プロジェクト名
+      description: 英語、ハイフン区切り（例: payment-feature）
+      placeholder: my-new-feature
+    validations:
+      required: true
+
+  - type: textarea
+    id: overview
+    attributes:
+      label: 概要・やりたいこと
+      description: 機能の概要を記述してください
+      placeholder: |
+        - 何を作りたいか
+        - なぜ必要か
+        - 対象ユーザーは誰か
+    validations:
+      required: true
+
+  - type: textarea
+    id: requirements
+    attributes:
+      label: 具体的な要件
+      description: 必要な機能や条件があれば記載
+      placeholder: |
+        - 機能1: xxx
+        - 機能2: yyy
+        - 制約: zzz
+
+  - type: textarea
+    id: references
+    attributes:
+      label: 参考資料
+      description: PDFやドキュメントがあれば添付（📎アイコン）
+
+  - type: input
+    id: deadline
+    attributes:
+      label: 希望納期
+      placeholder: 例: 3ヶ月以内
